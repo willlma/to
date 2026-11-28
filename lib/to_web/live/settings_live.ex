@@ -19,7 +19,7 @@ defmodule ToWeb.SettingsLive do
         {:noreply, assign(socket, current_user: user, pebble_token: token, notice: nil)}
 
       {:error, _} ->
-        {:noreply, assign(socket, notice: "Could not generate a Pebble token. Try again.")}
+        {:noreply, assign(socket, notice: "Could not generate a token. Try again.")}
     end
   end
 
@@ -27,10 +27,10 @@ defmodule ToWeb.SettingsLive do
     case To.Accounts.revoke_pebble_token(socket.assigns.current_user) do
       {:ok, user} ->
         {:noreply,
-         assign(socket, current_user: user, pebble_token: nil, notice: "Pebble token revoked.")}
+         assign(socket, current_user: user, pebble_token: nil, notice: "Token revoked.")}
 
       {:error, _} ->
-        {:noreply, assign(socket, notice: "Could not revoke the Pebble token. Try again.")}
+        {:noreply, assign(socket, notice: "Could not revoke the token. Try again.")}
     end
   end
 
@@ -235,36 +235,27 @@ defmodule ToWeb.SettingsLive do
         <p>Google sync is disabled for local development.</p>
       <% end %>
       <details id="pebble-settings" open>
-        <summary>Pebble Index</summary>
-        <p>
-          In Pebble's MCP settings, add Town with Streamable transport to Default MCP Sandbox.
-          Keep Hold &amp; Talk on Index agent with Cloud LLM enabled.
-          Disable Google Tasks in Pebble and keep your notes integration enabled.
-          Try “Add butter to Groceries.” Tasks are created as {@current_user.name}.
-        </p>
+        <summary>Pebble & Shortcuts</summary>
+        <p>Shared token. Adds tasks as {@current_user.name}. Pebble: Streamable + Cloud LLM.</p>
         <label>
           Pebble MCP URL <input type="url" value={url(~p"/mcp")} readonly />
         </label>
-        <p>
-          Your token can read list names and add tasks to any shared list.
-          It stays valid until replaced or revoked. After replacing it, update Pebble too.
-        </p>
         <button type="button" phx-click="generate-pebble-token">
           {if @current_user.pebble_token_hash,
-            do: "Replace Pebble token",
-            else: "Generate Pebble token"}
+            do: "Replace token",
+            else: "Generate token"}
         </button>
         <button
           :if={@current_user.pebble_token_hash}
           type="button"
           phx-click="revoke-pebble-token"
-        >Revoke Pebble token</button>
+        >Revoke token</button>
         <%= if @pebble_token do %>
           <label>
-            Pebble authorization
+            Authorization
             <input type="text" value={"Bearer " <> @pebble_token} readonly autocomplete="off" />
           </label>
-          <p role="status">Copy this into Pebble's Authorization field. It is only shown now.</p>
+          <p role="status">Copy now; shown only once.</p>
         <% end %>
       </details>
       <.form for={%{}} action="/logout" method="delete"><button>Sign out</button></.form>

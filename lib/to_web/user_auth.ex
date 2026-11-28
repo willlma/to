@@ -19,7 +19,7 @@ defmodule ToWeb.UserAuth do
     end
   end
 
-  def require_pebble_token(conn, _opts) do
+  def require_api_token(conn, _opts) do
     conn = put_resp_header(conn, "cache-control", "no-store")
 
     with ["Bearer " <> token] <- get_req_header(conn, "authorization"),
@@ -30,7 +30,7 @@ defmodule ToWeb.UserAuth do
         conn
         |> put_resp_header("www-authenticate", "Bearer realm=\"Town\"")
         |> put_status(:unauthorized)
-        |> json(%{error: "A valid Pebble token is required."})
+        |> json(%{error: "A valid access token is required."})
         |> halt()
     end
   end

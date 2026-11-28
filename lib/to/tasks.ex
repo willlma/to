@@ -194,6 +194,32 @@ defmodule To.Tasks do
 
   def change_task(task, attrs \\ %{}), do: Task.changeset(task, attrs)
 
+  # Shared input contract for external clients (MCP and JSON).
+  def create_task(actor, %{"list_id" => list_id} = arguments)
+      when is_integer(list_id) and list_id in 1..9_223_372_036_854_775_807 do
+    with [] <- Map.keys(arguments) -- ~w(list_id title description due_on assignee group),
+         true <- arguments["assignee"] in [nil, "Nicole", "Will"],
+         list when not is_nil(list) <- get_list(list_id) do
+      assignee = Enum.find(Accounts.list_users(), &(&1.name == arguments["assignee"]))
+
+      attrs =
+        arguments
+        |> Map.take(~w(title description due_on))
+        |> Map.put("nested_under", arguments["group"])
+        |> Map.put("assignee_id", if(assignee, do: assignee.id))
+
+      case create_task(actor, list.id, attrs) do
+        {:ok, task} -> {:ok, task, To.Reminders.notify_assignment(task)}
+        error -> error
+      end
+    else
+      nil -> {:error, :list_not_found}
+      _ -> {:error, :invalid_arguments}
+    end
+  end
+
+  def create_task(_actor, _arguments), do: {:error, :invalid_arguments}
+
   def create_task(actor, list_id, attrs) do
     actor_id = actor_id!(actor)
     list = get_list!(list_id)

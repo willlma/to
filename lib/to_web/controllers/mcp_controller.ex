@@ -1,9 +1,9 @@
 defmodule ToWeb.MCPController do
   use ToWeb, :controller
-  alias To.{Accounts, Tasks}
+  alias To.Tasks
+  alias ToWeb.TaskJSON
 
   @versions ["2025-11-25", "2025-06-18", "2025-03-26"]
-  @task_fields ~w(list_id title description due_on assignee group)
   @tools [
     %{
       name: "list_lists",
@@ -114,54 +114,28 @@ defmodule ToWeb.MCPController do
   defp call(_, _, _), do: {:error, -32601, "Method not found."}
 
   defp tool("list_lists", arguments, _) when is_map(arguments) and map_size(arguments) == 0 do
-    tool_result(%{
-      instructions:
-        "To add an item, call add_task with its title and a list_id below. " <>
-          "These are Town task lists, not create_note destinations. Listing them saves nothing.",
-      lists: Enum.map(Tasks.list_lists(), &Map.take(&1, [:id, :name])),
-      default_list_id: Tasks.default_list().id,
-      today: DateTime.now!("America/Los_Angeles") |> DateTime.to_date(),
-      time_zone: "America/Los_Angeles"
-    })
+    tool_result(
+      Map.merge(TaskJSON.lists(%{lists: Tasks.list_lists()}), %{
+        instructions:
+          "To add an item, call add_task with its title and a list_id below. " <>
+            "These are Town task lists, not create_note destinations. Listing them saves nothing.",
+        default_list_id: Tasks.default_list().id,
+        today: DateTime.now!("America/Los_Angeles") |> DateTime.to_date(),
+        time_zone: "America/Los_Angeles"
+      })
+    )
   end
 
-  defp tool("add_task", %{"list_id" => list_id} = arguments, user)
-       when is_integer(list_id) and list_id in 1..9_223_372_036_854_775_807 do
-    with [] <- Map.keys(arguments) -- @task_fields,
-         true <- arguments["assignee"] in [nil, "Nicole", "Will"],
-         list when not is_nil(list) <- Tasks.get_list(list_id) do
-      assignee = Enum.find(Accounts.list_users(), &(&1.name == arguments["assignee"]))
+  defp tool("add_task", arguments, user) do
+    case Tasks.create_task(user, arguments) do
+      {:ok, task, notification} ->
+        tool_result(TaskJSON.created(%{task: task, notification: notification}))
 
-      attrs =
-        arguments
-        |> Map.take(~w(title description due_on))
-        |> Map.put("nested_under", arguments["group"])
-        |> Map.put("assignee_id", if(assignee, do: assignee.id))
+      {:error, %Ecto.Changeset{} = changeset} ->
+        tool_result(TaskJSON.error(%{error: changeset}), true)
 
-      case Tasks.create_task(user, list.id, attrs) do
-        {:ok, task} ->
-          warning =
-            case To.Reminders.notify_assignment(task) do
-              :ok -> nil
-              {:error, _} -> "Task saved, but the assignee could not be notified."
-            end
-
-          tool_result(%{task: Map.take(task, [:id, :list_id, :title]), warning: warning})
-
-        {:error, changeset} ->
-          fields =
-            Ecto.Changeset.traverse_errors(changeset, fn {message, options} ->
-              Enum.reduce(options, message, fn {key, value}, text ->
-                String.replace(text, "%{#{key}}", to_string(value))
-              end)
-            end)
-
-          tool_result(%{error: "Task was not saved.", fields: fields}, true)
-      end
-    else
-      _ ->
-        {:error, -32602,
-         "Invalid list or task arguments. Call list_lists again; nothing was saved."}
+      {:error, error} ->
+        {:error, -32602, TaskJSON.error(%{error: error}).error <> " Call list_lists again."}
     end
   end
 

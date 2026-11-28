@@ -178,7 +178,7 @@ Compile before bundling assets so LiveView can generate both manifests.
 
 ## Pebble Index setup
 
-1. Open **Town Settings → Pebble Index → Generate Pebble token**.
+1. Open **Town Settings → Pebble & Shortcuts → Generate token**.
 2. In **Pebble Index settings → MCP & Tool Settings → MCP Servers**, add `Town`
    at `https://town.fly.dev/mcp`, choose **Streamable**, and paste the complete
    `Bearer …` value into **Authorization**.
@@ -191,7 +191,8 @@ Compile before bundling assets so LiveView can generate both manifests.
 
 Each person has one token, shown once and stored as a SHA-256 hash. It has no
 automatic expiry; replace or revoke it in Settings. Replacement requires updating
-Pebble. This connection needs internet, without Home Assistant or a VPN.
+Pebble and any Shortcuts using it. This connection needs internet, without Home
+Assistant or a VPN.
 
 `list_lists` returns all shared lists, the default list ID, and today's date in
 America/Los_Angeles. `add_task` accepts a list ID, title, and optional description,
@@ -210,6 +211,54 @@ See [Pebble's MCP documentation](https://developer.repebble.com/index-01/mcp/).
 After a server update, reconnect it in Pebble or allow its five-minute tool cache
 to expire. For device verification, repeat the examples above, check the items in
 Town, then record an ordinary note and check it still uses the notes integration.
+
+## JSON API and Siri Shortcuts
+
+The JSON API and Pebble MCP share the same token, validation, task creation,
+notifications, sync, and live updates. Send `Authorization: Bearer …` with every
+request. Existing Pebble tokens work without replacement.
+
+- `GET /api/lists` returns `{"lists":[{"id":123,"name":"Groceries"}]}`.
+- `POST /api/tasks` takes a JSON object with `list_id` (integer), `title`, and
+  optional `description`, `due_on` (`YYYY-MM-DD`), `assignee` (`Will` or `Nicole`),
+  and `group`. The token owner is the creator; omit `assignee` for an unassigned task.
+- A saved task returns HTTP **201** and
+  `{"task":{"id":456,"list_id":123,"title":"Butter"},"warning":null}`.
+  A notification failure still returns **201**, with a warning describing the saved task.
+- Errors return an `error` message: **401** for invalid credentials, **404** for
+  a missing list, or **422** for invalid task data (with `fields` for field errors).
+  Only a successful response confirms a save. Retrying after a lost response can
+  create a duplicate; check Town before repeating it.
+
+Create a shortcut per frequently used list, for example **Town groceries**:
+
+1. Add **Ask for Input** (Text), with the prompt **What should I add?**
+2. Add **Get Contents of URL** for `https://town.fly.dev/api/tasks`, using **POST**
+   and a **JSON** request body with the fields below. Replace `123` with the
+   list's ID from its Town URL (`/lists/123`); set `title` to the Ask for Input
+   variable rather than literal text. Headers: **Authorization** = the complete
+   `Bearer …` value from Settings. You can also discover list IDs with `GET /api/lists`.
+
+   ```json
+   {
+     "list_id": 123,
+     "title": "ASK FOR INPUT"
+   }
+   ```
+
+3. Get `task` from the response dictionary, then `id`. Use **If** to
+   speak **Added** only when `id` has a value; otherwise report failure.
+4. Say **“Hey Siri, Town groceries”**, then answer **“Butter.”** Check Town before
+   repeating an addition after a network error, since its response may have been lost.
+
+Each person should use their own Town token so additions have the correct creator.
+The same token can serve Pebble and Shortcuts; replacing it requires updating both.
+Siri runs the named shortcut and then asks for the item text, which becomes the
+task title. The API does not enable a single spoken command with variable text;
+that requires native Siri app integration. Town remains a PWA, with no additional
+server or Home Assistant needed.
+See Apple's [Siri](https://support.apple.com/en-mt/guide/shortcuts/apd07c25bb38/ios)
+and [HTTP request](https://support.apple.com/en-mt/guide/shortcuts/apd58d46713f/ios) guides.
 
 ## Google and push setup
 

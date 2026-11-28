@@ -24,15 +24,17 @@ const signIn = async (page, person) => {
 
 const tokenFor = async page => {
   await page.goto('/settings');
-  await page.getByRole('button', {name:'Generate Pebble token', exact:true}).click();
-  return page.getByLabel('Pebble authorization').inputValue();
+  await page.getByRole('button', {name:'Generate token', exact:true}).click();
+  return page.getByLabel('Authorization', {exact:true}).inputValue();
 };
+
+const authorization = token => ({Authorization:`Bearer ${token}`});
 
 // End-to-end failure cases: browser cookies must not authorize MCP; revoked or
 // another person's replaced token must not work; invalid arguments must not
 // create tasks; confirmation must follow a committed save even if push fails.
 // Protocol errors must stay JSON-RPC errors rather than crashing the endpoint.
-test('Pebble credentials, MCP discovery, and additions reach both household browsers', async ({page, browser, request}) => {
+test('API and Pebble share credentials and save additions in both household browsers', async ({page, browser, request}) => {
   const context = await browser.newContext({viewport:{width:390,height:844}});
   const nicole = await context.newPage();
   let willToken, nicoleToken, listId, listUrl;
@@ -50,8 +52,8 @@ test('Pebble credentials, MCP discovery, and additions reach both household brow
       await expect(page.getByLabel('Pebble MCP URL')).toHaveValue('http://127.0.0.1:4002/mcp');
       await page.screenshot({path:'artifacts/e2e/pebble-settings-desktop.png',fullPage:true});
       await page.reload();
-      await expect(page.getByLabel('Pebble authorization')).toHaveCount(0);
-      await expect(page.getByRole('button', {name:'Replace Pebble token',exact:true})).toBeVisible();
+      await expect(page.getByLabel('Authorization', {exact:true})).toHaveCount(0);
+      await expect(page.getByRole('button', {name:'Replace token',exact:true})).toBeVisible();
 
       await signIn(nicole, 'Nicole');
       nicoleToken = (await tokenFor(nicole)).replace('Bearer ', '');
@@ -63,6 +65,8 @@ test('Pebble credentials, MCP discovery, and additions reach both household brow
     await test.step('Authenticate, negotiate MCP, and discover every list and tool', async () => {
       expect((await page.request.post('/mcp', {data:{jsonrpc:'2.0',id:1,method:'tools/list'}})).status()).toBe(401);
       expect((await rpc(request, 'invalid', 'tools/list')).status()).toBe(401);
+      expect((await page.request.get('/api/lists')).status()).toBe(401);
+      expect((await request.get('/api/lists', {headers:authorization('invalid')})).status()).toBe(401);
       const initialized = await rpc(request, willToken, 'initialize', {
         protocolVersion:'2025-11-25', capabilities:{}, clientInfo:{name:'Pebble E2E',version:'1'}
       });
@@ -84,6 +88,9 @@ test('Pebble credentials, MCP discovery, and additions reach both household brow
       expect(callableTools.map(tool => tool.name)).toEqual(['list_lists','add_task']);
       const lists = await callTool(request, willToken, 'list_lists', {});
       expect(JSON.parse(lists.content[0].text).lists).toContainEqual({id:listId,name:'Pebble groceries'});
+      const apiLists = await request.get('/api/lists', {headers:authorization(willToken)});
+      expect(apiLists.status()).toBe(200);
+      expect((await apiLists.json()).lists).toEqual(JSON.parse(lists.content[0].text).lists);
       expect((await request.get('/mcp', {headers:{Authorization:`Bearer ${willToken}`,Accept:'text/event-stream'}})).status()).toBe(405);
     });
 
@@ -92,29 +99,37 @@ test('Pebble credentials, MCP discovery, and additions reach both household brow
       await nicole.goto(listUrl);
       await expect(page.locator('.phx-connected')).toBeVisible();
       await expect(nicole.locator('.phx-connected')).toBeVisible();
-      const result = await callTool(request, nicoleToken, 'add_task', {
-        list_id:listId, title:'Milk from Pebble', description:'Two cartons',
-        due_on:'2030-06-10', assignee:'Will', group:'Dairy'
-      });
-      expect(result.isError).not.toBe(true);
-      const saved = JSON.parse(result.content[0].text);
-      expect(saved.task).toMatchObject({title:'Milk from Pebble',list_id:listId});
-      for (const tab of [page,nicole]) {
-        const row = tab.locator(`[data-task-id="${saved.task.id}"]`);
-        await expect(row.locator('[name="task[title]"]')).toHaveValue('Milk from Pebble');
-        await expect(row.getByRole('combobox', {name:'Assignee'}).locator('option:checked')).toHaveText('Will');
-        await expect(row.getByLabel('Due date', {exact:true})).toHaveValue('2030-06-10');
+      for (const source of ['Pebble','API']) {
+        const title = `Milk from ${source}`;
+        const args = {list_id:listId,title,description:'Two cartons',due_on:'2030-06-10',assignee:'Will',group:'Dairy'};
+        let saved;
+        if (source === 'Pebble') {
+          const result = await callTool(request, nicoleToken, 'add_task', args);
+          expect(result.isError).not.toBe(true);
+          saved = JSON.parse(result.content[0].text);
+        } else {
+          const response = await request.post('/api/tasks', {headers:authorization(nicoleToken),data:args});
+          expect(response.status()).toBe(201);
+          saved = await response.json();
+        }
+        expect(saved.task).toMatchObject({title,list_id:listId});
+        for (const tab of [page,nicole]) {
+          const row = tab.locator(`[data-task-id="${saved.task.id}"]`);
+          await expect(row.locator('[name="task[title]"]')).toHaveValue(title);
+          await expect(row.getByRole('combobox', {name:'Assignee'}).locator('option:checked')).toHaveText('Will');
+          await expect(row.getByLabel('Due date', {exact:true})).toHaveValue('2030-06-10');
+        }
+        const row = page.locator(`[data-task-id="${saved.task.id}"]`);
+        await row.getByRole('button', {name:/^Edit /}).click();
+        await expect(page.getByRole('dialog')).toContainText('Nicole');
+        await expect(page.locator('#task-description')).toHaveValue('Two cartons');
+        await expect(page.locator('#task-group')).toHaveValue('Dairy');
+        await page.keyboard.press('Escape');
+        await expect.poll(async () => {
+          const state = await (await request.get('http://127.0.0.1:4010/__state')).json();
+          return Object.values(state.tasks.will || {}).some(task => task.title === title);
+        }).toBe(true);
       }
-      const row = page.locator(`[data-task-id="${saved.task.id}"]`);
-      await row.getByRole('button', {name:/^Edit /}).click();
-      await expect(page.getByRole('dialog')).toContainText('Nicole');
-      await expect(page.locator('#task-description')).toHaveValue('Two cartons');
-      await expect(page.locator('#task-group')).toHaveValue('Dairy');
-      await page.keyboard.press('Escape');
-      await expect.poll(async () => {
-        const state = await (await request.get('http://127.0.0.1:4010/__state')).json();
-        return Object.values(state.tasks.will || {}).some(task => task.title === 'Milk from Pebble');
-      }).toBe(true);
       await page.screenshot({path:'artifacts/e2e/pebble-created-task.png',fullPage:true});
     });
 
@@ -132,16 +147,27 @@ test('Pebble credentials, MCP discovery, and additions reach both household brow
         expect(response.status()).toBe(200);
         const body = await response.json();
         expect(body.error || body.result?.isError).toBeTruthy();
+        const apiResponse = await request.post('/api/tasks', {headers:authorization(willToken),data:args});
+        expect(apiResponse.status()).toBe(args.list_id === 999999 ? 404 : 422);
+        expect((await apiResponse.json()).error).toBeTruthy();
       }
-      await request.post('http://127.0.0.1:4010/__push-response', {data:{status:503}});
-      const warning = await callTool(request, willToken, 'add_task', {
-        list_id:listId,title:'Saved even without push',assignee:'Nicole'
-      });
-      await request.post('http://127.0.0.1:4010/__push-response', {data:{status:201}});
-      expect(warning.isError).not.toBe(true);
-      const saved = JSON.parse(warning.content[0].text);
-      expect(saved.warning).toContain('saved');
-      await expect(page.locator(`[data-task-id="${saved.task.id}"]`)).toBeVisible();
+      for (const source of ['Pebble','API']) {
+        await request.post('http://127.0.0.1:4010/__push-response', {data:{status:503}});
+        const args = {list_id:listId,title:`Saved without push from ${source}`,assignee:'Nicole'};
+        let saved;
+        if (source === 'Pebble') {
+          const result = await callTool(request, willToken, 'add_task', args);
+          expect(result.isError).not.toBe(true);
+          saved = JSON.parse(result.content[0].text);
+        } else {
+          const response = await request.post('/api/tasks', {headers:authorization(willToken),data:args});
+          expect(response.status()).toBe(201);
+          saved = await response.json();
+        }
+        await request.post('http://127.0.0.1:4010/__push-response', {data:{status:201}});
+        expect(saved.warning).toContain('saved');
+        await expect(page.locator(`[data-task-id="${saved.task.id}"]`)).toBeVisible();
+      }
       expect((await rpc(request, willToken, 'tools/list', {}, {headers:{Origin:'https://unrelated.example'}})).status()).toBe(403);
       expect((await rpc(request, willToken, 'tools/list', {}, {headers:{'MCP-Protocol-Version':'invalid'}})).status()).toBe(400);
       const unknown = await rpc(request, willToken, 'unknown');
@@ -157,16 +183,20 @@ test('Pebble credentials, MCP discovery, and additions reach both household brow
 
     await test.step('Replacement and revocation take effect without affecting the other person', async () => {
       await page.goto('/settings');
-      await page.getByRole('button', {name:'Replace Pebble token',exact:true}).click();
-      const replacement = (await page.getByLabel('Pebble authorization').inputValue()).replace('Bearer ', '');
+      await page.getByRole('button', {name:'Replace token',exact:true}).click();
+      const replacement = (await page.getByLabel('Authorization', {exact:true}).inputValue()).replace('Bearer ', '');
       expect((await rpc(request, willToken, 'tools/list')).status()).toBe(401);
       expect((await rpc(request, replacement, 'tools/list')).status()).toBe(200);
       expect((await rpc(request, nicoleToken, 'tools/list')).status()).toBe(200);
-      await page.getByRole('button', {name:'Revoke Pebble token',exact:true}).click();
-      await expect(page.getByLabel('Pebble authorization')).toHaveCount(0);
-      await expect(page.getByRole('button', {name:'Generate Pebble token',exact:true})).toBeVisible();
+      expect((await request.get('/api/lists', {headers:authorization(willToken)})).status()).toBe(401);
+      expect((await request.get('/api/lists', {headers:authorization(replacement)})).status()).toBe(200);
+      await page.getByRole('button', {name:'Revoke token',exact:true}).click();
+      await expect(page.getByLabel('Authorization', {exact:true})).toHaveCount(0);
+      await expect(page.getByRole('button', {name:'Generate token',exact:true})).toBeVisible();
       expect((await rpc(request, replacement, 'tools/list')).status()).toBe(401);
       expect((await rpc(request, nicoleToken, 'tools/list')).status()).toBe(200);
+      expect((await request.get('/api/lists', {headers:authorization(replacement)})).status()).toBe(401);
+      expect((await request.get('/api/lists', {headers:authorization(nicoleToken)})).status()).toBe(200);
     });
   } finally {
     await context.close();

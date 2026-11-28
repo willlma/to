@@ -16,13 +16,23 @@ defmodule ToWeb.Router do
     plug :require_user
   end
 
-  pipeline :mcp do
-    plug :require_pebble_token
+  pipeline :integration do
+    plug :require_api_token
+  end
+
+  pipeline :api do
+    plug :accepts, ["json"]
   end
 
   scope "/", ToWeb do
-    pipe_through :mcp
+    pipe_through :integration
     match :*, "/mcp", MCPController, :handle
+  end
+
+  scope "/api", ToWeb do
+    pipe_through [:integration, :api]
+    get "/lists", TaskController, :lists
+    post "/tasks", TaskController, :create
   end
 
   scope "/", ToWeb do
