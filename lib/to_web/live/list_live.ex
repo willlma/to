@@ -798,7 +798,7 @@ defmodule ToWeb.ListLive do
       id={"list-#{@list.id}"}
       patch={~p"/lists/#{@list.id}"}
       draggable="false"
-      title={"Drag to reorder #{@list.name}; drop a task to move it here"}
+      title={"Drag or touch and hold to reorder #{@list.name}; drop a task to move it here"}
       aria-current={if @list.id == @current_list_id, do: "page"}
       data-drop-list={@list.id}
       data-drop-group={if @list.id == @current_list_id, do: ""}
@@ -861,7 +861,8 @@ defmodule ToWeb.ListLive do
       .drop-after { box-shadow: 0 2px currentColor; }
       nav .drop-before { box-shadow: -2px 0 currentColor; }
       nav .drop-after { box-shadow: 2px 0 currentColor; }
-      a[data-drop-list] { user-select: none; -webkit-user-select: none; }
+      a[data-drop-list] { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+      a[data-drop-list].touch-picked-up { cursor: grabbing; outline: 2px dashed currentColor; outline-offset: 1px; }
         .grouped { margin-left: .75rem; margin-top: .25rem; }
         form[id^="group-"] { margin-top: .35rem; display: flex; align-items: center; gap: .25rem; }
         form[id^="group-"] button { border: 0; padding: .15rem .3rem; }
@@ -1309,7 +1310,8 @@ defmodule ToWeb.ListLive do
           window.addEventListener("keydown", this.keydown)
           this.clearDrag = () => {
             if (!this.drag) return
-            this.drag.row.classList.remove("dragging")
+            clearTimeout(this.drag.holdTimer)
+            this.drag.row.classList.remove("dragging", "touch-picked-up")
             this.drag.target?.classList.remove("drop-target", "drop-before", "drop-after")
             if (this.drag.pointerId !== -1 && this.drag.grip.hasPointerCapture(this.drag.pointerId)) {
               this.drag.grip.releasePointerCapture(this.drag.pointerId)
@@ -1391,32 +1393,58 @@ defmodule ToWeb.ListLive do
               this.skipClick = false
             }
           }
-          // Own touch gestures on checkboxes and tabs so iOS native tracking
-          // cannot cancel a drag. A tap still clicks the original control.
+          // Checkboxes drag immediately. Tabs keep native scrolling until a
+          // stationary hold picks them up; moving first cancels the hold.
           this.touchstart = event => {
+            this.clearDrag()
+            this.skipClick = false
             if (event.touches.length !== 1 || !event.target.closest('input[data-completion], a[data-drop-list]')) return
-            event.preventDefault()
+            const list = !!event.target.closest('a[data-drop-list]')
+            if (!list) event.preventDefault()
             const touch = event.touches[0]
             this.pointerdown({target: event.target, isPrimary: true, button: 0,
               pointerId: -1, clientX: touch.clientX, clientY: touch.clientY})
+            if (list) {
+              const drag = this.drag
+              drag.waitingForHold = true
+              drag.holdTimer = setTimeout(() => {
+                if (this.drag !== drag) return
+                drag.waitingForHold = false
+                drag.active = true
+                drag.row.classList.add("dragging", "touch-picked-up")
+              }, 350)
+            }
           }
           this.touchmove = event => {
             if (this.drag?.pointerId !== -1) return
-            event.preventDefault()
             const touch = event.touches[0]
-            if (touch) this.pointermove({pointerId: -1, clientX: touch.clientX,
+            if (!touch) return
+            if (this.drag.waitingForHold) {
+              if (Math.hypot(touch.clientX - this.drag.x, touch.clientY - this.drag.y) > 8) {
+                this.clearDrag()
+                this.skipClick = true
+              }
+              return
+            }
+            event.preventDefault()
+            this.pointermove({pointerId: -1, clientX: touch.clientX,
               clientY: touch.clientY, preventDefault() {}})
           }
           this.touchend = event => {
             if (this.drag?.pointerId !== -1) return
-            const {grip, active} = this.drag
+            const {grip, active, kind} = this.drag
+            if (active) event.preventDefault()
             this.pointerup({pointerId: -1, type: event.type === "touchend" ? "pointerup" : "pointercancel"})
-            if (!active && event.type === "touchend") grip.click()
+            if (!active && kind === "task" && event.type === "touchend") grip.click()
+          }
+          this.contextmenu = event => {
+            if (this.drag?.pointerId === -1 && this.drag.kind === "list") event.preventDefault()
           }
           this.el.addEventListener("touchstart", this.touchstart, {passive: false})
           this.el.addEventListener("touchmove", this.touchmove, {passive: false})
-          this.el.addEventListener("touchend", this.touchend)
+          this.el.addEventListener("touchend", this.touchend, {passive: false})
           this.el.addEventListener("touchcancel", this.touchend)
+          this.el.addEventListener("contextmenu", this.contextmenu)
           this.el.addEventListener("pointerdown", this.pointerdown)
           this.el.addEventListener("pointermove", this.pointermove)
           this.el.addEventListener("pointerup", this.pointerup)
@@ -1428,7 +1456,7 @@ defmodule ToWeb.ListLive do
           })
         },
         updated() { this.rememberList() },
-        disconnected() { document.getElementById("connection-status").hidden = false },
+        disconnected() { this.clearDrag(); document.getElementById("connection-status").hidden = false },
         reconnected() { document.getElementById("connection-status").hidden = true },
         destroyed() {
           this.clearDrag()
@@ -1437,6 +1465,7 @@ defmodule ToWeb.ListLive do
           this.el.removeEventListener("touchmove", this.touchmove)
           this.el.removeEventListener("touchend", this.touchend)
           this.el.removeEventListener("touchcancel", this.touchend)
+          this.el.removeEventListener("contextmenu", this.contextmenu)
           this.el.removeEventListener("pointerdown", this.pointerdown)
           this.el.removeEventListener("pointermove", this.pointermove)
           this.el.removeEventListener("pointerup", this.pointerup)

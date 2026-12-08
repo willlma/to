@@ -143,6 +143,11 @@ async function drag(page, source, target, {after = false, horizontal = false, to
     const session = await page.context().newCDPSession(page);
     const point = (x,y) => [{x,y,id:0,radiusX:1,radiusY:1,force:1}];
     await session.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:point(from.x,from.y)});
+    if (horizontal) {
+      await expect(source).toHaveClass(/\bdragging\b/);
+      await expect(source).toHaveCSS('outline-style','dashed');
+      await page.screenshot({path:'artifacts/e2e/list-picked-up-touch.png',fullPage:true});
+    }
     for (let step=1;step<=8;step++) await session.send('Input.dispatchTouchEvent',{
       type:'touchMove',touchPoints:point(from.x+(to.x-from.x)*step/8,from.y+(to.y-from.y)*step/8)
     });
@@ -1609,7 +1614,63 @@ async function orderingAndPreferences({page, browser, request}) {
       await expect(page.getByRole('link',{name:'Order C',exact:true})).toHaveAttribute('aria-current','page');
     });
 
-    await test.step('Reorder by touch without changing the open list', async () => {
+    await test.step('Swipe tabs to scroll; hold before touch reordering', async () => {
+      const nav = other.getByRole('navigation',{name:'Lists'});
+      const before = await listNames(other);
+      const url = other.url();
+      const session = await context.newCDPSession(other);
+      try {
+        // Both inactive and active tabs must allow the browser's native pan.
+        for (const [name,direction] of [[originalNames[0],-1],['Order B',1]]) {
+          const tab = other.getByRole('link',{name,exact:true});
+          await tab.scrollIntoViewIfNeeded();
+          await tab.evaluate(el => {
+            const nav = el.closest('nav'), tab = el.getBoundingClientRect(), bar = nav.getBoundingClientRect();
+            nav.scrollLeft += tab.x+tab.width/2-(bar.x+bar.width/2);
+          });
+          const start = await tab.boundingBox(), bar = await nav.boundingBox();
+          const x = start.x+start.width/2, y = start.y+start.height/2;
+          const end = direction < 0 ? bar.x+8 : bar.x+bar.width-8;
+          expect(Math.abs(end-x)).toBeGreaterThan(30);
+          const scroll = await nav.evaluate(el => el.scrollLeft);
+          const point = x => [{x,y,id:0,radiusX:1,radiusY:1,force:1}];
+          await session.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:point(x)});
+          for (let step=1;step<=8;step++) await session.send('Input.dispatchTouchEvent',{
+            type:'touchMove',touchPoints:point(x+(end-x)*step/8)
+          });
+          await expect.poll(async () => Math.abs(await nav.evaluate(el => el.scrollLeft)-scroll)).toBeGreaterThan(20);
+          // Stay down beyond the hold delay: a swipe must never pick up the tab.
+          await other.waitForTimeout(450);
+          await expect(nav.locator('.dragging')).toHaveCount(0);
+          await session.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+          await expect.poll(() => listNames(other)).toEqual(before);
+          await expect(other).toHaveURL(url);
+        }
+        // A canceled touch must not leave a delayed pickup behind.
+        const tab = other.getByRole('link',{name:'Order C',exact:true});
+        await tab.scrollIntoViewIfNeeded();
+        const box = await tab.boundingBox();
+        const point = [{x:box.x+box.width/2,y:box.y+box.height/2,id:0,radiusX:1,radiusY:1,force:1}];
+        await session.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:point});
+        await session.send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});
+        await other.waitForTimeout(450);
+        await expect(nav.locator('.dragging')).toHaveCount(0);
+        // Holding and releasing without moving cancels without following the link.
+        await session.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:point});
+        await expect(tab).toHaveClass(/\bdragging\b/);
+        await session.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+        await expect(nav.locator('.dragging')).toHaveCount(0);
+        await expect(other).toHaveURL(url);
+        await expect.poll(() => listNames(other)).toEqual(before);
+      } finally {
+        await session.detach();
+      }
+      // Tapping still switches lists without waiting for a hold.
+      await other.getByRole('link',{name:'Order C',exact:true}).tap();
+      await expect(other).toHaveURL(new URL(c,other.url()).href);
+      await other.getByRole('link',{name:'Order B',exact:true}).tap();
+      await expect(other).toHaveURL(new URL(b,other.url()).href);
+      await nav.evaluate(el => { el.scrollLeft=0; });
       await drag(other,other.getByRole('link',{name:'Order C',exact:true}),other.getByRole('link',{name:originalNames[0],exact:true}),{horizontal:true,after:true,touch:true});
       const expected = [originalNames[0],'Order C',...originalNames.slice(1),'Order A','Order B','Order D'];
       await expect.poll(() => listNames(other)).toEqual(expected);

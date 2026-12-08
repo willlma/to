@@ -49,6 +49,9 @@ Compile before bundling assets so LiveView can generate both manifests.
   lists fall back to the first remaining list. Blocked browser storage leaves
   explicit links usable but cannot remember a selection across launches.
 - Drag a list tab before or after another tab to change the shared order.
+  On touchscreens, hold the tab briefly until it dims and gains an outline,
+  then drag it. Moving before the hold completes scrolls the bar normally;
+  tapping a tab still opens it.
   The order is saved in the database and updates all connected browsers. New
   lists append at the end; rearranging tabs does not change the Google import
   destination, which remains the oldest remaining list. There are no keyboard
